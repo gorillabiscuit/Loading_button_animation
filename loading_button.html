@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Refinance Button with Metaball Animation</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@700&display=swap" rel="stylesheet">
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #f0f0f0;
+        }
+        
+        /* Frame 947 - Outer container */
+        .button-container {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            padding: 24px;
+            gap: 8px;
+            position: relative;
+            width: 279px;
+            height: 84px;
+            background: #221E37;
+            border-radius: 16px;
+        }
+        
+        /* Frame 971 */
+        .button-wrapper {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            padding: 0px;
+            gap: 16px;
+            width: 231px;
+            height: 36px;
+            flex: none;
+            order: 0;
+            align-self: stretch;
+            flex-grow: 0;
+        }
+        
+        /* Frame 959 */
+        .button-inner-wrapper {
+            display: flex;
+            flex-direction: row;
+            justify-content: flex-end;
+            align-items: flex-start;
+            padding: 0px;
+            gap: 16px;
+            width: 231px;
+            height: 36px;
+            flex: none;
+            order: 0;
+            align-self: stretch;
+            flex-grow: 0;
+        }
+        
+        /* Button */
+        .refinance-button {
+            display: flex;
+            flex-direction: row;
+            justify-content: center;
+            align-items: center;
+            padding: 0px 12px;
+            gap: 8px;
+            width: 231px;
+            min-width: 64px;
+            height: 36px;
+            background: #CB2B83;
+            border-radius: 8px;
+            border: none;
+            cursor: pointer;
+            position: relative;
+            flex: none;
+            order: 0;
+            flex-grow: 1;
+        }
+        
+        .button-label {
+            width: auto;
+            height: 24px;
+            font-family: 'Public Sans', sans-serif;
+            font-style: normal;
+            font-weight: 700;
+            font-size: 14px;
+            line-height: 24px;
+            display: flex;
+            align-items: center;
+            text-align: center;
+            color: #FFFFFF;
+            flex: none;
+            order: 1;
+            flex-grow: 0;
+        }
+        
+        #glcanvas {
+            width: 28px;
+            height: 28px;
+            display: none;
+            flex: none;
+            order: 2;
+            flex-grow: 0;
+            /* Ensure smooth scaling from high internal resolution */
+            image-rendering: auto;
+            -ms-interpolation-mode: bicubic;
+        }
+        
+        .refinance-button.animating #glcanvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="button-container">
+        <div class="button-wrapper">
+            <div class="button-inner-wrapper">
+                <button class="refinance-button" id="refinanceButton">
+                    <span class="button-label" id="buttonLabel">Refinance</span>
+                    <canvas id="glcanvas" width="28" height="28"></canvas>
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        let gl = null;
+        let shaderProgram = null;
+        let animationId = null;
+        let isAnimating = false;
+        
+        function createShader(gl, type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error('An error occurred compiling the shaders: ' + gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+        
+        function initWebGL() {
+            const canvas = document.getElementById('glcanvas');
+            
+            // Use device pixel ratio for high-DPI rendering to improve anti-aliasing
+            const dpr = window.devicePixelRatio || 1;
+            // Render at 4x resolution for crisp quality
+            // Since we're only 28x28px, we can afford higher internal resolution
+            const baseScale = Math.max(dpr, 4); // Minimum 4x, use DPR if higher
+            const scale = Math.min(baseScale, 4); // Cap at 4x
+            
+            // Set canvas internal resolution much higher than display size
+            const displayWidth = 28;
+            const displayHeight = 28;
+            canvas.width = displayWidth * scale;
+            canvas.height = displayHeight * scale;
+            
+            // Keep display size at 28x28
+            canvas.style.width = displayWidth + 'px';
+            canvas.style.height = displayHeight + 'px';
+            
+            const glContext = canvas.getContext('webgl', { 
+                alpha: true,
+                antialias: true,
+                preserveDrawingBuffer: false
+            });
+            if (!glContext) {
+                console.error('Unable to initialize WebGL. Your browser may not support it.');
+                return null;
+            }
+            
+            gl = glContext;
+            
+            // Use clear color with alpha 0 for transparency
+            gl.clearColor(0.0, 0.0, 0.0, 0.0);
+            gl.viewport(0, 0, canvas.width, canvas.height);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            
+            const vertexShaderSource = `
+                attribute vec2 position;
+                void main() {
+                    gl_Position = vec4(position, 0.0, 1.0);
+                }
+            `;
+            
+            const fragmentShaderSource = `
+                precision highp float;
+                
+                uniform float canvasWidth;
+                uniform float canvasHeight;
+                uniform float time;
+                uniform vec2 metaballPositions[9];
+                float movementScale = 0.95;
+                
+                float metaball(vec2 point, vec2 center, float radius) {
+                    vec2 aspectRatio = vec2(canvasWidth / canvasHeight, 1.0);
+                    point.x *= aspectRatio.x;
+                    center.x *= aspectRatio.x;
+                    float dx = point.x - center.x;
+                    float dy = point.y - center.y;
+                    return radius / (dx * dx + dy * dy);
+                }
+                
+                void main() {
+                    vec2 point = gl_FragCoord.xy / vec2(canvasWidth, canvasHeight);
+                    float sum = 0.0;
+                    vec2 canvasCenter = vec2(0.5, 0.5);
+                    
+                    for (int i = 0; i < 9; i++) {
+                        float delay = 0.15 * float(i);
+                        float lerpFactor = (sin(time - delay) + 1.0) / 2.0;
+                        vec2 targetPosition = mix(metaballPositions[i], canvasCenter, lerpFactor * movementScale);
+                        sum += metaball(point, targetPosition, 0.00125);
+                    }
+                    
+                    // Wider smoothstep range for better anti-aliasing at small sizes
+                    // This creates a smoother transition and reduces jittery edges
+                    float edge0 = 0.48;
+                    float edge1 = 0.58;
+                    float alpha = smoothstep(edge0, edge1, sum);
+                    
+                    // Additional smoothing for very small details
+                    alpha = pow(alpha, 0.9);
+                    
+                    gl_FragColor = vec4(1, 1, 1, alpha);
+                }
+            `;
+            
+            const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
+            const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fragmentShaderSource);
+            
+            if (!vertexShader || !fragmentShader) {
+                return null;
+            }
+            
+            shaderProgram = gl.createProgram();
+            gl.attachShader(shaderProgram, vertexShader);
+            gl.attachShader(shaderProgram, fragmentShader);
+            gl.linkProgram(shaderProgram);
+            
+            if (!gl.getProgramParameter(shaderProgram, gl.LINK_STATUS)) {
+                console.error('Unable to initialize the shader program: ' + gl.getProgramInfoLog(shaderProgram));
+                return null;
+            }
+            
+            gl.useProgram(shaderProgram);
+            
+            // Set up the vertex data
+            const vertices = new Float32Array([
+                -1.0, -1.0, 1.0, -1.0, -1.0, 1.0,
+                -1.0, 1.0, 1.0, -1.0, 1.0, 1.0,
+            ]);
+            const positionBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+            
+            const positionLocation = gl.getAttribLocation(shaderProgram, 'position');
+            gl.enableVertexAttribArray(positionLocation);
+            gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+            
+            // Pass canvas size to the shader
+            const canvasWidthLocation = gl.getUniformLocation(shaderProgram, 'canvasWidth');
+            const canvasHeightLocation = gl.getUniformLocation(shaderProgram, 'canvasHeight');
+            gl.uniform1f(canvasWidthLocation, canvas.width);
+            gl.uniform1f(canvasHeightLocation, canvas.height);
+            
+            return true;
+        }
+        
+        function updateMetaballPositions() {
+            const metaballPositions = [];
+            const radius = 0.4;
+            const maxMetaballs = 9;
+            
+            for (let i = 0; i < maxMetaballs; i++) {
+                const angle = (i / maxMetaballs) * Math.PI * 2;
+                metaballPositions.push(Math.cos(angle) * radius + 0.5);
+                metaballPositions.push(Math.sin(angle) * radius + 0.5);
+            }
+            return metaballPositions;
+        }
+        
+        function startAnimation() {
+            if (!gl || !shaderProgram || isAnimating) return;
+            
+            isAnimating = true;
+            const canvas = document.getElementById('glcanvas');
+            const timeLocation = gl.getUniformLocation(shaderProgram, 'time');
+            let startTime = Date.now();
+            
+            function animate() {
+                if (!isAnimating) return;
+                
+                // Speed up animation by 25% (multiply by 1.25, so 2.0 becomes 2.5)
+                let currentTime = ((Date.now() - startTime) / 1000.0) * 2.5;
+                gl.uniform1f(timeLocation, currentTime);
+                
+                const metaballPositions = updateMetaballPositions();
+                for (let i = 0; i < 9; i++) {
+                    const uniformLocation = gl.getUniformLocation(shaderProgram, `metaballPositions[${i}]`);
+                    gl.uniform2fv(uniformLocation, metaballPositions.slice(i * 2, i * 2 + 2));
+                }
+                
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.drawArrays(gl.TRIANGLES, 0, 6);
+                
+                animationId = requestAnimationFrame(animate);
+            }
+            
+            animate();
+        }
+        
+        function stopAnimation() {
+            isAnimating = false;
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+        }
+        
+        // Initialize WebGL on page load
+        window.onload = function() {
+            initWebGL();
+            
+            const button = document.getElementById('refinanceButton');
+            const label = document.getElementById('buttonLabel');
+            
+            button.addEventListener('click', function() {
+                if (button.classList.contains('animating')) {
+                    // Revert to initial state
+                    button.classList.remove('animating');
+                    label.textContent = 'Refinance';
+                    stopAnimation();
+                } else {
+                    // Switch to animating state
+                    button.classList.add('animating');
+                    label.textContent = 'Refinancing';
+                    startAnimation();
+                }
+            });
+        };
+    </script>
+</body>
+</html>
